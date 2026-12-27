@@ -154,6 +154,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; backgrou
 .content { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 @media (max-width: 980px) {
   .layout { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+  .topbar { position: static; }
 }
 
 .panel, .card {
@@ -163,9 +164,14 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; backgrou
 .card + .card { margin-top: 0; }
 .tab-panel { display: flex; flex-direction: column; gap: 14px; }
 .tab-panel[hidden] { display: none; }
+#sim-results { display: flex; flex-direction: column; gap: 14px; }
+#sim-empty { margin: 0; }
+@media (min-width: 981px) { #btn-see-results { display: none; } }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .card-head h3 { margin: 0; }
 .cards-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+/* une seule carte visible en mode simple : elle prend toute la largeur */
+body.mode-simple .cards-2:has(> .adv-only) { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 1200px) { .cards-2 { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- Champs ---------- */
@@ -226,6 +232,20 @@ input.invalid { border-color: var(--error-border); background: var(--error-bg); 
 .tabs button:hover { color: var(--text); }
 .tabs button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 
+/* ---------- Conclusion en clair ---------- */
+.verdict { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; border-left: 4px solid var(--text-muted); }
+.verdict > div { flex: 1 1 320px; }
+.verdict p { margin: 4px 0 0; color: var(--text-2); }
+.verdict .verdict-title { margin: 0; font-size: 18px; font-weight: 650; color: var(--text); }
+.verdict.pos { border-left-color: var(--good); }
+.verdict.neg { border-left-color: var(--bad); }
+.verdict.pos .verdict-title { color: var(--good); }
+.verdict.neg .verdict-title { color: var(--bad); }
+.lexicon summary { cursor: pointer; font-weight: 600; }
+.lexicon dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 12px 0 0; }
+.lexicon dt { font-weight: 600; }
+.lexicon dd { margin: 0; color: var(--text-2); }
+
 /* ---------- KPI ---------- */
 .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
 .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
@@ -256,6 +276,8 @@ input.invalid { border-color: var(--error-border); background: var(--error-bg); 
 
 /* ---------- Alertes ---------- */
 .alert { padding: 10px 14px; border-radius: 8px; border: 1px solid; font-size: 13px; }
+.alert.ok { background: var(--surface); border-color: var(--good); }
+.notice { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .alert.warn { background: var(--warn-bg); border-color: var(--warn-border); }
 .alert.error { background: var(--error-bg); border-color: var(--error-border); }
 .alert ul { margin: 4px 0 0; padding-left: 18px; }
@@ -288,4 +310,6 @@ input.invalid { border-color: var(--error-border); background: var(--error-bg); 
 @media (max-width: 600px) {
   .topbar { padding: 10px 16px; }
   .grid-2 { grid-template-columns: 1fr; }
+  .lexicon dl { grid-template-columns: 1fr; gap: 2px; }
+  .lexicon dd { margin-bottom: 8px; }
 }

@@ -57,7 +57,7 @@
         <label class="field">
           <span class="label" id="lbl-cev">cEV moyen (jetons / partie)</span>
           <input type="number" step="any" data-bind="profile.cev">
-          <span class="hint simple-only">Ton chipEV par partie, donné par ton tracker. 0 = joueur neutre.</span>
+          <span class="hint simple-only">Jetons gagnés en moyenne par partie, donnés par ton tracker. 0 = joueur moyen.</span>
         </label>
         <div id="tranches-box" class="subbox adv-only">
           <p class="hint">Chaque ligne de la grille prend le cEV de la tranche dont le seuil est le plus grand ≤ son multiplicateur.</p>
@@ -199,10 +199,15 @@
         </div>
         <label class="check adv-only"><input type="checkbox" data-bind="sim.smoothJackpots"> Lisser les jackpots (EV gardée, variance du jackpot retirée)</label>
       </section>
+      <button type="button" class="btn primary" id="btn-see-results">Voir mes résultats ↓</button>
     </aside>
 
     <!-- ================= Contenu ================= -->
-    <main class="content">
+    <main class="content" id="results">
+      <div id="notice" class="alert notice ok" role="status" hidden>
+        <span id="notice-text"></span>
+        <button type="button" class="btn icon ghost" id="btn-notice-close" aria-label="Fermer le message">✕</button>
+      </div>
       <nav class="tabs" role="tablist">
         <button type="button" role="tab" data-tab="analysis">Mon EV</button>
         <button type="button" role="tab" data-tab="sim">Variance &amp; bankroll</button>
@@ -211,7 +216,8 @@
         <button type="button" role="tab" data-tab="luck" class="adv-only">Analyse de chance</button>
         <button type="button" role="tab" data-tab="method">Méthode</button>
       </nav>
-      <div id="global-errors" class="alert error" hidden></div>
+      <div id="global-errors" class="alert error" role="alert" hidden></div>
+      <div id="global-warnings" class="alert warn" hidden></div>
 
       <!-- ---------- Grille ---------- -->
       <section class="tab-panel" data-panel="grid" hidden>
@@ -277,7 +283,25 @@
 
       <!-- ---------- Analyse ---------- -->
       <section class="tab-panel" data-panel="analysis" hidden>
+        <div class="card verdict" id="analysis-verdict">
+          <div id="analysis-verdict-text"></div>
+          <button type="button" class="btn primary" id="btn-go-sim">Voir mon risque</button>
+        </div>
         <div class="kpis" id="analysis-kpis"></div>
+        <details class="card lexicon">
+          <summary>Que veulent dire ces mots ?</summary>
+          <dl>
+            <dt>cEV</dt><dd>Jetons gagnés en moyenne par partie. Ton logiciel de suivi (tracker) le donne.</dd>
+            <dt>EV</dt><dd>Argent gagné en moyenne par partie, sur le très long terme.</dd>
+            <dt>ROI</dt><dd>L'EV en pourcentage du buy-in. +2 % sur 5 € = 10 centimes par partie.</dd>
+            <dt>Rake</dt><dd>Ce que la room garde. Le rake « réel » compte les jackpots, le rake « effectif » non.</dd>
+            <dt>Rakeback</dt><dd>La part du rake que la room te rend.</dd>
+            <dt>Buy-in (BI)</dt><dd>Le prix d'une partie. 100 BI à 5 € = 500 €.</dd>
+            <dt>Downswing</dt><dd>La plus grosse baisse depuis ton meilleur niveau.</dd>
+            <dt>Risque de ruine</dt><dd>La chance de ne plus pouvoir payer une partie avant la fin.</dd>
+            <dt>Médiane, 95 %</dt><dd>Médiane : une fois sur deux c'est moins, une fois sur deux c'est plus. 95 % : dépassé seulement 1 fois sur 20.</dd>
+          </dl>
+        </details>
         <div class="card">
           <h3>Contribution de chaque multiplicateur</h3>
           <div class="table-wrap">
@@ -308,7 +332,9 @@
           <p class="muted small" id="sim-cost"></p>
         </div>
         <div id="sim-stale" class="alert warn" hidden>Les paramètres ont changé depuis cette simulation : relance-la pour mettre les résultats à jour.</div>
+        <p id="sim-empty" class="card muted">Lance la simulation pour voir ton risque de tout perdre, la bankroll conseillée et les baisses à prévoir. Ça prend quelques secondes.</p>
         <div id="sim-results" hidden>
+          <div class="card verdict" id="sim-verdict"><div id="sim-verdict-text"></div></div>
           <div class="kpis" id="sim-kpis"></div>
           <div class="card">
             <div class="card-head">
@@ -323,6 +349,7 @@
               </div>
             </div>
             <div id="chart-bands" data-height="360"></div>
+            <p class="hint">Une ligne qui sort par le haut du graphique est une trajectoire qui a touché un très gros jackpot.</p>
           </div>
           <div class="cards-2">
             <div class="card">
@@ -330,7 +357,7 @@
               <div id="chart-finals" data-height="260"></div>
             </div>
             <div class="card">
-              <h3>Pire downswing (par trajectoire)</h3>
+              <h3>Pire downswing (plus grosse baisse)</h3>
               <div id="chart-dd" data-height="260"></div>
             </div>
           </div>

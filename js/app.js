@@ -14,6 +14,7 @@
   var state;
   var lastSim = null;
   var running = null;
+  var pendingNotice = null; /* message à afficher une fois la page construite */
 
   /* ================= Utilitaires ================= */
 
@@ -79,9 +80,23 @@
     var r = new FileReader();
     /* le champ est vidé même si le traitement échoue, pour pouvoir re-choisir le même fichier */
     r.onload = function () {
-      try { cb(String(r.result), f.name); } finally { input.value = ''; }
+      try { cb(decodeText(r.result), f.name); } finally { input.value = ''; }
     };
-    r.readAsText(f);
+    r.onerror = function () { input.value = ''; notify('Impossible de lire le fichier ' + f.name + '.', 'warn'); };
+    r.readAsArrayBuffer(f);
+  }
+
+  /* UTF-8, sinon Windows-1252 : le « CSV (séparateur : point-virgule) » d'Excel en français n'est pas en UTF-8. */
+  function decodeText(buffer) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
+    catch (e) { return new TextDecoder('windows-1252').decode(buffer); }
+  }
+
+  /* Message affiché au-dessus des onglets, jusqu'à sa fermeture ou au message suivant. kind : 'ok' ou 'warn'. */
+  function notify(message, kind) {
+    $('notice-text').textContent = message;
+    $('notice').className = 'alert notice ' + (kind || 'ok');
+    $('notice').hidden = false;
   }
 
   /* ================= État ================= */
@@ -129,8 +144,40 @@
     if (p && p.builtin && p.checked) {
       /* copie d'avant ce marquage : datée si elle est identique à l'officielle, sinon (modifiée) laissée telle quelle */
       if (!state.grid.checked && gridMatchesPreset(p)) state.grid.checked = p.checked;
-      else if (state.grid.checked && state.grid.checked !== p.checked) state.grid = gridFromPreset(p);
+      else if (state.grid.checked && state.grid.checked !== p.checked) replaceOutdatedGrid(p);
     }
+  }
+
+  /* Passe à la nouvelle version d'une grille officielle sans perdre ce que l'utilisateur avait saisi. */
+  function replaceOutdatedGrid(p) {
+    var old = state.grid;
+    var message = 'La grille officielle ' + p.name + ' a été mise à jour.';
+    /* edited absent : copie d'avant ce marquage, on ne sait pas si elle a été modifiée, donc on la garde */
+    if (old.edited !== false) {
+      var copy = { id: 'u-' + Date.now(), name: p.name + ' (ancienne version)', builtin: false,
+        buyIn: old.buyIn, stack: old.stack, feePct: old.feePct, rows: clone(old.rows) };
+      state.userPresets.push(copy);
+      message += ' Ton ancienne version est gardée dans « Mes grilles ».';
+    }
+    state.grid = gridFromPreset(p);
+    /* les parties saisies dans l'analyse de chance suivent leur multiplicateur, pas leur numéro de ligne */
+    var before = countedLuckRows();
+    var used = {};
+    remapLuckCounts(function (i) {
+      if (!old.rows[i]) return -1;
+      var m = SpinModel.rowMult(old.rows[i], num(old.buyIn, 0) || 1);
+      for (var j = 0; j < p.rows.length; j++) {
+        if (!used[j] && Math.abs(SpinModel.rowMult(p.rows[j], p.buyIn) - m) < 1e-9 * Math.max(1, m)) { used[j] = true; return j; }
+      }
+      return -1;
+    });
+    if (countedLuckRows() < before) message += ' Des parties saisies dans « Analyse de chance » ont été retirées : leur multiplicateur n\'existe plus.';
+    pendingNotice = message;
+  }
+
+  function countedLuckRows() {
+    var counts = state.luck.counts || {};
+    return Object.keys(counts).filter(function (k) { return num(counts[k], 0) > 0; }).length;
   }
 
   /* ================= Mode simple / expert ================= */
@@ -174,6 +221,15 @@
   }
   /* fermeture ou rechargement pendant le délai : on écrit tout de suite pour ne rien perdre */
   function flushSave() { if (saveTimer) saveNow(); }
+
+  /* Un autre onglet a enregistré : on reprend son état, sinon la prochaine sauvegarde d'ici effacerait son travail. */
+  function syncFromStorage() {
+    loadState();
+    rebuildAll();
+    /* rien de nouveau à écrire : évite que les deux onglets se répondent */
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
 
   function getPath(path) {
     var parts = path.split('.');
@@ -279,7 +335,41 @@
     if (num(g.buyIn, 0) > 0 && !SpinModel.normalizeRows(g.rows, num(g.buyIn, 0)).rows.length) {
       errs.push('La grille ne contient aucune ligne valide (fréquence > 0 et prize pool > 0).');
     }
+    var stack = num(g.stack, 0);
+    if (stack > 0) {
+      var bad = usedCevs().filter(function (c) { return !cevInRange(c, stack); });
+      if (bad.length) {
+        errs.push('cEV impossible (' + fmtNum(bad[0], 0) + ') : avec un tapis de ' + fmtInt(stack) + ' jetons, il est forcément entre ' +
+          fmtNum(-stack, 0) + ' et ' + fmtNum(2 * stack, 0) + '.');
+      }
+    }
     return errs;
+  }
+
+  function cevInRange(cev, stack) { return cev >= -stack && cev <= 2 * stack; }
+
+  /* cEV réellement utilisés par le calcul : le global, plus ceux des tranches si ce mode est actif. */
+  function usedCevs() {
+    var p = effProfile();
+    var base = num(p.cev, 0);
+    return [base].concat(p.cevMode === 'tranches' ? p.tranches.map(function (t) { return num(t.cev, base); }) : []);
+  }
+
+  /* Réglages acceptés mais qui faussent probablement le résultat. */
+  function profileWarnings() {
+    var warns = [];
+    var stack = num(state.grid.stack, 0);
+    var u = effProfile().uncertainty;
+    var top = Math.max.apply(null, usedCevs());
+    if (stack > 0 && top > stack / 4) {
+      warns.push('Un cEV de ' + fmtNum(top, 0) + ' jetons est très élevé pour un tapis de ' + fmtInt(stack) + ' : vérifie qu\'il n\'y a pas d\'erreur.');
+    }
+    if (u.enabled && !(num(u.nSample, 0) > 0)) {
+      warns.push('Indique sur combien de parties ton cEV a été mesuré. Sans ce nombre, l\'outil fait comme si ton cEV était certain et le risque affiché est trop optimiste.');
+    } else if (u.enabled && u.sdMode === 'manual' && !(num(u.sd, 0) > 0)) {
+      warns.push('L\'écart-type des jetons est vide : la marge d\'erreur de ton cEV n\'est pas prise en compte.');
+    }
+    return warns;
   }
 
   function validateSim() {
@@ -308,7 +398,7 @@
   function renderSidebarDerived() {
     var stack = num(state.grid.stack, 0);
     var profile = effProfile();
-    if (stack > 0) {
+    if (stack > 0 && cevInRange(num(profile.cev, 0), stack)) {
       var p1 = SpinModel.winProb(num(profile.cev, 0), stack);
       var pr = SpinModel.placeProbs(p1, profile.finishModel, profile.share2);
       $('derived-p1').innerHTML = 'Avec ce cEV' + (profile.cevMode === 'tranches' ? ' de référence' : '') +
@@ -370,7 +460,7 @@
 
   function gridMatchesPreset(p) {
     var g = state.grid;
-    return num(g.buyIn, 0) === p.buyIn && num(g.stack, 0) === p.stack && num(g.feePct, 0) === p.feePct &&
+    return num(g.buyIn, 0) === num(p.buyIn, 0) && num(g.stack, 0) === num(p.stack, 0) && num(g.feePct, 0) === num(p.feePct, 0) &&
       JSON.stringify(g.rows) === JSON.stringify(p.rows);
   }
 
@@ -506,7 +596,36 @@
 
   /* ================= Rendu : analyse ================= */
 
+  function setVerdict(id, tone, title, lines) {
+    $(id).className = 'card verdict ' + tone;
+    $(id + '-text').innerHTML = '<p class="verdict-title">' + title + '</p>' +
+      lines.map(function (l) { return '<p>' + l + '</p>'; }).join('');
+  }
+
+  /* Conclusion en une phrase, avant les chiffres détaillés. */
+  function renderVerdict(a, cfg, jm) {
+    var lines = [];
+    var overall = 'Soit <b>' + fmtSignedEur(a.totalEv) + '</b> sur ' + fmtInt(cfg.games) + ' parties, en moyenne.';
+    var tone = Math.abs(a.roi) < 5e-4 ? '' : a.ev > 0 ? 'pos' : 'neg';
+    var title = tone === '' ? 'Tu es à peu près à l\'équilibre'
+      : (tone === 'pos' ? 'Tu es gagnant : ' : 'Tu es perdant : ') + fmtSignedEur(a.ev, 3) + ' par partie en moyenne';
+    lines.push(overall);
+    if (a.ev > 0 && a.evNoJackpot < 0) {
+      lines.push('Mais ce gain vient des jackpots : tant qu\'aucun ≥ ' + fmtMult(jm) + ' ne tombe, tu perds ' + fmtEur(-a.evNoJackpot, 3) + ' par partie.');
+    }
+    if (cfg.profile.cevMode === 'global' && a.breakEvenDelta !== null) {
+      var cev = num(cfg.profile.cev, 0);
+      var need = cev + a.breakEvenDelta;
+      if (a.ev < 0) lines.push('Pour être gagnant, il te faut un cEV d\'au moins <b>' + fmtNum(need, 1) + '</b> jetons (le tien : ' + fmtNum(cev, 1) + ').');
+      if (cfg.cevSe > 0 && Math.abs(a.breakEvenDelta) < 1.96 * cfg.cevSe) {
+        lines.push('Prudence : tu n\'as pas encore assez de parties pour en être sûr. Ton vrai cEV peut être du bon ou du mauvais côté de ' + fmtNum(need, 1) + '.');
+      }
+    }
+    setVerdict('analysis-verdict', tone, title, lines);
+  }
+
   function renderAnalysis(errs, cfg, gc) {
+    $('analysis-verdict').hidden = errs.length > 0;
     if (errs.length) {
       $('analysis-kpis').innerHTML = '';
       $('analysis-body').innerHTML = '';
@@ -529,6 +648,7 @@
     /* « sans jackpot » = espérance sachant qu'aucun multiplicateur ≥ seuil ne tombe, donc au rake effectif */
     var noJack = a.evNoJackpot;
     var noJackLabel = 'sans jackpot : ';
+    renderVerdict(a, cfg, jm);
     $('analysis-kpis').innerHTML =
       kpi('EV par partie', fmtSignedEur(a.ev, 3),
         'au rake réel (' + fmtPct(st.hiddenRakePct / 100, 2) + ', jackpots compris) · rakeback inclus', 'hero ' + signClass(a.ev)) +
@@ -539,8 +659,8 @@
         noJackLabel + fmtSignedPct(a.roiNoJackpot, 2) + ' · hors rakeback : ' + fmtSignedPct(a.roiWithoutRb, 2), signClass(a.roi)) +
       kpi('Rake effectif', fmtPct(st.effectiveRakePct / 100, 2),
         'réel : ' + fmtPct(st.hiddenRakePct / 100, 2) +
-        (rb > 0 ? ' · net de rakeback : ' + fmtPct(st.effectiveRakePct / 100 - rb / b, 2) : '')) +
-      kpi('Rakeback + bonus', fmtEur(rb, 3) + ' / partie', fmtPct(rb / b, 2) + ' du buy-in') +
+        (rb > 0 ? ' · net de rakeback : ' + fmtPct(st.effectiveRakePct / 100 - rb / b, 2) : ''), '', true) +
+      kpi('Rakeback + bonus', fmtEur(rb, 3) + ' / partie', fmtPct(rb / b, 2) + ' du buy-in', '', true) +
       kpi('EV par heure', fmtSignedEur(a.ev * gph, 2),
         noJackLabel + fmtSignedEur(noJack * gph, 2) + ' · ' + fmtNum(gph, 0) + ' parties / heure', signClass(a.ev)) +
       kpi('EV sur ' + SpinCharts.fmtGames(N) + ' parties', fmtSignedEur(a.totalEv),
@@ -596,9 +716,9 @@
   function renderSimCost() {
     var games = num(effSim().games, 0), sims = Math.floor(num(effSim().sims, 0));
     var workers = SpinSim.workerCount(sims);
-    $('sim-cost').textContent = games > 0 && sims > 0
-      ? fmtInt(games * sims) + ' parties simulées au total, réparties sur ' + workers + ' worker' + (workers > 1 ? 's' : '') + '.'
-      : '';
+    $('sim-cost').textContent = !(games > 0 && sims > 0) ? '' : isSimple()
+      ? 'L\'outil va jouer ' + fmtInt(sims) + ' fois tes ' + fmtInt(games) + ' parties, pour montrer tout ce qui peut t\'arriver.'
+      : fmtInt(games * sims) + ' parties simulées au total, réparties sur ' + workers + ' worker' + (workers > 1 ? 's' : '') + '.';
   }
 
   function parseSeed() {
@@ -632,7 +752,7 @@
     $('btn-cancel').disabled = false;
     $('sim-status').textContent = 'Simulation en cours…';
     $('progress-bar').style.width = '0%';
-    running = SpinSim.run(cfg, sims, seed, function (f) {
+    var job = running = SpinSim.run(cfg, sims, seed, function (f) {
       $('progress-bar').style.width = (f * 100).toFixed(1) + '%';
     });
     running.promise.then(function (res) {
@@ -641,13 +761,15 @@
       $('sim-status').textContent = 'Agrégation…';
       return new Promise(function (resolve) { setTimeout(function () { resolve(res); }, 0); });
     }).then(function (res) {
+      /* réglages remplacés pendant l'agrégation : ce résultat ne correspond plus à rien */
+      if (job.dropped) throw new Error('Simulation annulée.');
       var summary = SpinModel.summarize(res.merged, {
         buyIn: cfg.buyIn, bankroll: bankroll, paths: paths, games: cfg.games
       });
       var dt = (performance.now() - t0) / 1000;
       lastSim = { summary: summary, analysis: analysis, cfg: cfg, key: key, seed: seed, seconds: dt, gridName: gridName, bankroll: bankroll };
-      $('sim-status').textContent = 'Terminé en ' + fmtNum(dt, 1) + ' s · graine ' + seed +
-        (res.workers ? ' · ' + res.workers + ' workers' : ' · thread principal' + (res.usedFallback ? ' (workers indisponibles)' : ''));
+      $('sim-status').textContent = 'Terminé en ' + fmtNum(dt, 1) + ' s' + (isSimple() ? '' : ' · graine ' + seed +
+        (res.workers ? ' · ' + res.workers + ' workers' : ' · thread principal' + (res.usedFallback ? ' (workers indisponibles)' : '')));
       $('progress-bar').style.width = '100%';
       renderSimResults();
     }).catch(function (err) {
@@ -662,9 +784,22 @@
 
   /* Oublie la dernière simulation : résultats et bandeau « périmé » disparaissent ensemble. */
   function clearSim() {
+    if (running) { running.dropped = true; running.cancel(); }
     lastSim = null;
     $('sim-results').hidden = true;
+    $('sim-empty').hidden = false;
     $('sim-stale').hidden = true;
+  }
+
+  function renderSimVerdict(s, a, cfg, br) {
+    var losing = Math.round(s.pLosing * 100);
+    var ruin = s.rorAtBankroll;
+    var lines = ['Sur 100 joueurs comme toi, <b>' + (losing === 0 && s.pLosing > 0 ? 'moins de 1' : losing) + '</b> ' + (losing > 1 ? 'seraient perdants' : 'serait perdant') +
+      ' après ' + fmtInt(cfg.games) + ' parties, même en pouvant continuer quand leur bankroll est vide.'];
+    if (a.ev <= 0) lines.push('En moyenne tu perds de l\'argent : une plus grosse bankroll retarde la ruine, elle ne l\'évite pas.');
+    else if (ruin > 0.05) lines.push('Pour descendre à 5 % de risque, prévois environ <b>' + fmtEur(s.bankrollFor.r5, 0) + '</b> (' + fmtNum(s.bankrollFor.r5 / cfg.buyIn, 0) + ' buy-ins).');
+    setVerdict('sim-verdict', ruin > 0.05 ? 'neg' : 'pos',
+      'Avec ' + fmtEur(br) + ', ton risque de tout perdre est de ' + fmtPct(ruin, 1), lines);
   }
 
   function renderSimResults() {
@@ -677,15 +812,17 @@
     var evTotal = a.ev * N;
     var br = lastSim.bankroll;
     $('sim-results').hidden = false;
+    $('sim-empty').hidden = true;
+    renderSimVerdict(s, a, cfg, br);
     $('sim-stale').hidden = lastSim.key === simKey();
 
     var gap = evTotal !== 0 ? (s.meanFinal - evTotal) / Math.abs(evTotal) : 0;
     var html =
       kpi('Moyenne simulée', fmtSignedEur(s.meanFinal), 'EV théorique : ' + fmtSignedEur(evTotal) + ' (écart ' + fmtSignedPct(gap, 1) + ')', 'hero ' + signClass(s.meanFinal), true) +
-      kpi('Résultat le plus probable (médiane)', fmtSignedEur(s.finals.p50), fmtNum(s.finals.p50 / b, 0) + ' buy-ins · 5 % : ' + fmtEur(s.finals.p5) + ' · 95 % : ' + fmtEur(s.finals.p95), signClass(s.finals.p50)) +
-      kpi('P(finir perdant)', fmtPct(s.pLosing, 2), 'après ' + SpinCharts.fmtGames(N) + ' parties', s.pLosing > 0.2 ? 'neg' : '') +
+      kpi('Résultat médian (1 chance sur 2 de faire mieux)', fmtSignedEur(s.finals.p50), fmtNum(s.finals.p50 / b, 0) + ' buy-ins · 5 % : ' + fmtEur(s.finals.p5) + ' · 95 % : ' + fmtEur(s.finals.p95), signClass(s.finals.p50)) +
+      kpi('Risque de finir perdant', fmtPct(s.pLosing, 2), 'après ' + SpinCharts.fmtGames(N) + ' parties', s.pLosing > 0.2 ? 'neg' : '') +
       kpi('Pire downswing (médiane)', fmtEur(s.maxDD.p50), fmtNum(s.maxDD.p50 / b, 0) + ' BI · 95 % : ' + fmtEur(s.maxDD.p95) + ' (' + fmtNum(s.maxDD.p95 / b, 0) + ' BI)') +
-      kpi('Breakeven stretch (médiane)', fmtInt(s.stretch.p50) + ' parties', '95 % : ' + fmtInt(s.stretch.p95) + ' parties sans nouveau record') +
+      kpi('Plus longue période sans progresser', fmtInt(s.stretch.p50) + ' parties', 'breakeven stretch, médiane · 95 % : ' + fmtInt(s.stretch.p95) + ' parties') +
       kpi('Risque de ruine', fmtPct(s.rorAtBankroll, 2), 'avec ' + fmtEur(br) + ' (' + fmtNum(br / b, 0) + ' BI), sans changer de limite', s.rorAtBankroll > 0.05 ? 'neg' : '') +
       kpi('Bankroll pour 5 % de ruine', fmtEur(s.bankrollFor.r5), fmtNum(s.bankrollFor.r5 / b, 0) + ' BI · 10 % : ' + fmtNum(s.bankrollFor.r10 / b, 0) + ' BI') +
       kpi('Bankroll pour 1 % de ruine', fmtEur(s.bankrollFor.r1), fmtNum(s.bankrollFor.r1 / b, 0) + ' BI') +
@@ -709,7 +846,7 @@
     var s = lastSim.summary;
     var cfg = lastSim.cfg;
     var b = cfg.buyIn;
-    var fy = function (v) { return fmtEur(v, Math.abs(v) >= 100 ? 0 : 2); };
+    var fy = function (v) { return fmtEur(v, v === 0 || Math.abs(v) >= 100 ? 0 : 2); };
     SpinCharts.bands('chart-bands', {
       xs: s.cpGames, bands: s.bands, meanPath: s.meanPath, evPerGame: lastSim.analysis.ev, paths: s.paths, fmtY: fy
     });
@@ -784,6 +921,7 @@
     saveState();
     renderCompare();
     $('sim-status').textContent = 'Scénario « ' + name + ' » ajouté au comparatif.';
+    notify('Scénario « ' + name + ' » ajouté : retrouve-le dans l\'onglet Comparatif.');
   }
 
   function renderCompare() {
@@ -889,9 +1027,22 @@
     box.innerHTML = errs.length ? '<b>Paramètres invalides</b><ul>' + errs.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>' : '';
   }
 
+  function showWarnings(warns) {
+    $('global-warnings').hidden = !warns.length;
+    $('global-warnings').innerHTML = warns.map(function (w) { return '<div>' + esc(w) + '</div>'; }).join('');
+  }
+
+  /* Note si une grille officielle a été modifiée à la main (comparée à la version dont elle est issue). */
+  function markGridEdited() {
+    var p = findPreset(state.presetId);
+    if (p && p.builtin && state.grid.checked === (p.checked || '')) state.grid.edited = !gridMatchesPreset(p);
+  }
+
   function refreshAll() {
     var errs = validate();
     showErrors(errs);
+    showWarnings(errs.length ? [] : profileWarnings());
+    markGridEdited();
     var gc = gridContext();
     var cfg = errs.length ? null : buildCfg();
     renderSidebarDerived();
@@ -923,9 +1074,26 @@
 
   function isObject(o) { return o !== null && typeof o === 'object' && !Array.isArray(o); }
 
+  /* Champs entiers : « 1,500 » y vaut 1500 et non 1,5. */
+  var INTEGER_KEYS = { stack: 1, weight: 1, prize: 1, mult: 1, nSample: 1, games: 1, sims: 1, monthlyVolume: 1, minGames: 1 };
+  var TEXT_KEYS = { cevMode: 1, finishModel: 1, sdMode: 1, feeMode: 1, mode: 1, seed: 1, name: 1, checked: 1, id: 1 };
+
+  /* Config modifiée à la main : convertit sur place les nombres écrits en texte (« 2,50 », « 1 500 »). */
+  function numericStrings(o) {
+    Object.keys(o).forEach(function (k) {
+      if (o[k] !== null && typeof o[k] === 'object') numericStrings(o[k]);
+      else if (typeof o[k] === 'string' && !TEXT_KEYS[k]) o[k] = jsonNumber(o[k], null, !!INTEGER_KEYS[k]);
+    });
+  }
+
   /* Fusionne une config importée avec les défauts et écarte tout ce qui casserait le rendu. Lève une erreur si inexploitable. */
   function sanitizeImportedState(data) {
-    if (!isObject(data)) throw new Error('config invalide');
+    if (!isObject(data)) throw new Error('Ce fichier n\'est pas une configuration.');
+    if (!isObject(data.profile) && !isObject(data.sim) && !isObject(data.rb) && !Array.isArray(data.userPresets)) {
+      throw new Error(Array.isArray(data.rows)
+        ? 'Ce fichier contient une grille, pas une configuration : utilise « Importer une grille » dans l\'onglet Grille.'
+        : 'Ce fichier n\'est pas une configuration exportée par cet outil.');
+    }
     var next = mergeDeep(clone(SPIN_DEFAULT_STATE), data);
     ['ui', 'profile', 'rb', 'sim', 'luck'].forEach(function (k) {
       if (!isObject(next[k])) next[k] = clone(SPIN_DEFAULT_STATE[k]);
@@ -967,6 +1135,7 @@
     }
     next.grid.rows = next.grid.rows.filter(isObject);
     next.grid.name = String(next.grid.name == null ? 'Grille' : next.grid.name);
+    [next.grid, next.profile, next.rb, next.sim, next.luck].concat(next.userPresets).forEach(numericStrings);
     return next;
   }
 
@@ -980,9 +1149,20 @@
     state.luck.counts = next;
   }
 
+  /* Changer de grille efface la grille en cours et les parties saisies : on demande s'il y a quelque chose à perdre. */
+  function confirmGridLoss() {
+    var p = findPreset(state.presetId);
+    var lost = [];
+    if (!p || !gridMatchesPreset(p)) lost.push('la grille actuelle, modifiée et non enregistrée dans « Mes grilles »');
+    if (countedLuckRows()) lost.push('les parties saisies dans « Analyse de chance »');
+    return !lost.length || confirm('Tu vas perdre :\n- ' + lost.join('\n- ') + '\n\nContinuer ?');
+  }
+
   function loadPreset(id) {
     var p = findPreset(id);
     if (!p) return;
+    /* refus : les menus reviennent sur la grille en cours */
+    if (!confirmGridLoss()) { renderPresetPicker(); return; }
     state.presetId = id;
     state.grid = gridFromPreset(p);
     state.luck.counts = {};
@@ -1022,6 +1202,8 @@
    * est un séparateur de milliers (« 482,874 » → 482874).
    */
   function parseLocaleNumber(s, thousandsFirst) {
+    /* « 38,128 % » est un pourcentage à décimales, jamais 38128 */
+    if (/%/.test(s)) thousandsFirst = false;
     s = String(s).replace(/[×x€%\s  ]/gi, '');
     var dots = (s.match(/\./g) || []).length;
     var commas = (s.match(/,/g) || []).length;
@@ -1049,17 +1231,27 @@
   }
 
   /* CSV : multiplicateur;fréquence;%1er;%2e;%3e;prix_fixe — séparé par « ; » ou tabulation (« , » seulement sinon). */
+  /* Renvoie { rows, problems } : problems décrit les lignes illisibles, à montrer avant de remplacer la grille. */
   function parseCsv(text) {
-    var rows = [];
-    text.split(/\r?\n/).forEach(function (line) {
+    var rows = [], problems = [];
+    var withPct = 0, first = true;
+    text.split(/\r?\n/).forEach(function (line, lineIdx) {
       line = line.trim();
       if (!line) return;
       var sep = line.indexOf(';') >= 0 ? ';' : line.indexOf('\t') >= 0 ? '\t' : ',';
       /* colonnes multiplicateur, fréquence et prix fixe : « 1,000 » = mille ; les % gardent « 2,5 » = 2,5 */
-      var parts = line.split(sep).map(function (s, col) { return parseLocaleNumber(s, col <= 1 || col === 5); });
+      var cells = line.split(sep);
+      var parts = cells.map(function (s, col) { return parseLocaleNumber(s, col <= 1 || col === 5); });
       var mult = parts[0];
       var weight = parts[1];
-      if (!isFinite(mult) || !isFinite(weight)) return;
+      var isHeader = first && !isFinite(mult) && !isFinite(weight);
+      first = false;
+      if (isHeader) return;
+      var unreadable = !isFinite(mult) || !isFinite(weight) || cells.slice(2, 6).some(function (s, i) {
+        return s.trim() !== '' && !isFinite(parts[i + 2]);
+      });
+      if (unreadable) { problems.push('Ligne ' + (lineIdx + 1) + ' ignorée car illisible : ' + line.slice(0, 60)); return; }
+      if (/%/.test(cells[1])) withPct++;
       rows.push({
         mult: mult,
         weight: weight,
@@ -1069,21 +1261,41 @@
         prize: num(parts[5], 0)
       });
     });
-    return rows;
+    if (withPct && withPct < rows.length) problems.push('Certaines fréquences sont en % et d\'autres non : le résultat sera faux.');
+    return { rows: rows, problems: problems };
+  }
+
+  function confirmProblems(problems) {
+    if (!problems.length) return true;
+    var shown = problems.slice(0, 8);
+    if (problems.length > shown.length) shown.push('… et ' + (problems.length - shown.length) + ' autre(s).');
+    return confirm('Problèmes trouvés :\n- ' + shown.join('\n- ') + '\n\nRemplacer la grille quand même ?');
+  }
+
+  function notifyImported() {
+    var b = num(state.grid.buyIn, 0);
+    var rake = b > 0 ? SpinModel.tableStats(state.grid.rows, b).hiddenRakePct : NaN;
+    notify(state.grid.rows.length + ' ligne(s) importée(s)' + (isFinite(rake) ? ', rake réel ' + fmtNum(rake, 2) + ' %' : '') +
+      '. Vérifie le buy-in et le tapis dans l\'onglet Grille.');
   }
 
   function importGrid(text, filename) {
-    var rows = null, meta = {};
+    var rows = null, meta = {}, problems = [];
     try {
       var data = JSON.parse(text);
       if (Array.isArray(data)) rows = data;
       else if (data && Array.isArray(data.rows)) { rows = data.rows; meta = data; }
     } catch (e) {
-      rows = parseCsv(text);
+      var parsed = parseCsv(text);
+      rows = parsed.rows;
+      problems = parsed.problems;
     }
+    var total = (rows || []).length;
     /* seules les lignes objets avec une fréquence sont gardées (un JSON [2, 3] ou [null] n'est pas une grille) */
     rows = (rows || []).filter(function (r) { return isObject(r) && isFinite(jsonNumber(r.weight, NaN, true)); });
     if (!rows.length) { alert('Aucune ligne reconnue dans ' + filename + '.'); return; }
+    if (rows.length < total) problems.push((total - rows.length) + ' ligne(s) sans fréquence lisible.');
+    if (!confirmProblems(problems) || !confirmGridLoss()) return;
     state.grid = {
       name: meta.name != null && meta.name !== '' ? String(meta.name) : filename.replace(/\.[^.]+$/, ''),
       buyIn: jsonNumber(meta.buyIn, state.grid.buyIn),
@@ -1099,6 +1311,7 @@
     state.presetId = null;
     state.luck.counts = {};
     rebuildAll();
+    notifyImported();
   }
 
   function applyTheme() {
@@ -1118,7 +1331,10 @@
   }
 
   function showTab(name) {
-    document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === name); });
+    document.querySelectorAll('.tabs button').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.tab === name);
+      b.setAttribute('aria-selected', String(b.dataset.tab === name));
+    });
     document.querySelectorAll('.tab-panel').forEach(function (p) { p.hidden = p.dataset.panel !== name; });
     if (name === 'sim') drawSimCharts();
   }
@@ -1177,15 +1393,22 @@
       case 'btn-paste-csv': $('csv-box').hidden = false; $('csv-text').focus(); break;
       case 'btn-cancel-csv': $('csv-box').hidden = true; break;
       case 'btn-apply-csv':
-        var rows = parseCsv($('csv-text').value);
-        if (!rows.length) { alert('Aucune ligne reconnue.'); break; }
-        state.grid.rows = rows;
+        var csv = parseCsv($('csv-text').value);
+        if (!csv.rows.length) { alert('Aucune ligne reconnue.'); break; }
+        if (!confirmProblems(csv.problems) || !confirmGridLoss()) break;
+        state.grid.rows = csv.rows;
         state.grid.name = 'Grille collée';
         state.grid.checked = '';
         state.presetId = null;
         state.luck.counts = {};
         $('csv-box').hidden = true;
-        rebuildAll(); break;
+        rebuildAll(); notifyImported(); break;
+      case 'btn-notice-close': $('notice').hidden = true; break;
+      case 'btn-go-sim':
+        showTab('sim');
+        document.querySelector('.tabs').scrollIntoView({ block: 'nearest' });
+        runSimulation(); break;
+      case 'btn-see-results': $('results').scrollIntoView({ behavior: 'smooth' }); break;
       case 'btn-run': runSimulation(); break;
       case 'btn-cancel': if (running) running.cancel(); break;
       case 'btn-add-scenario': addScenario(); break;
@@ -1223,17 +1446,31 @@
     document.addEventListener('click', onClick);
     window.addEventListener('pagehide', flushSave);
     window.addEventListener('beforeunload', flushSave);
+    window.addEventListener('storage', function (e) { if (e.key === STORAGE_KEY && e.newValue) syncFromStorage(); });
+    /* page ressortie du cache du navigateur : elle n'a pas reçu les changements faits entre-temps */
+    window.addEventListener('pageshow', function (e) { if (e.persisted) syncFromStorage(); });
     $('room-select').addEventListener('change', onRoomChange);
     $('buyin-select').addEventListener('change', function () { loadPreset(this.value); });
     $('file-import-grid').addEventListener('change', function () { readFile(this, importGrid); });
     $('file-import-all').addEventListener('change', function () {
       readFile(this, function (text) {
         var previous = state;
+        var next;
         try {
-          state = sanitizeImportedState(JSON.parse(text));
+          next = sanitizeImportedState(JSON.parse(text));
+        } catch (e) {
+          alert((e instanceof SyntaxError ? 'Ce fichier n\'est pas lisible (JSON invalide).' : e.message) + '\n\nRien n\'a été modifié.');
+          return;
+        }
+        if (!confirm('Remplacer tous tes réglages par ceux du fichier ?\n\n' +
+          'Maintenant : ' + state.userPresets.length + ' grille(s) perso, ' + state.scenarios.length + ' scénario(s).\n' +
+          'Dans le fichier : ' + next.userPresets.length + ' grille(s) perso, ' + next.scenarios.length + ' scénario(s).')) return;
+        try {
+          state = next;
           rebuildAll();
           /* l'ancienne simulation n'est oubliée qu'une fois la nouvelle config affichée sans erreur */
           clearSim();
+          notify('Configuration importée.');
         } catch (e) {
           /* fichier rejeté : on revient exactement à l'état d'avant */
           state = previous;
@@ -1243,6 +1480,7 @@
       });
     });
     rebuildAll();
+    if (pendingNotice) notify(pendingNotice);
   }
 
   init();

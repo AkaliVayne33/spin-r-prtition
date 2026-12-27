@@ -109,7 +109,9 @@ var SpinCharts = (function () {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ticks(xr[0], xr[1], Math.max(2, Math.floor(pw / 90))).forEach(function (v) {
-      ctx.fillText(fmtX(v), sx(v), h - pad.b + 8);
+      /* étiquette du bord droit : décalée pour ne pas être coupée */
+      var half = ctx.measureText(fmtX(v)).width / 2;
+      ctx.fillText(fmtX(v), Math.min(sx(v), w - half - 2), h - pad.b + 8);
     });
     return { pad: pad, pw: pw, ph: ph, sx: sx, sy: sy };
   }
@@ -161,8 +163,13 @@ var SpinCharts = (function () {
       var lo = 0, hi = 0;
       function scan(arr) { for (var i = 0; i < arr.length; i++) { if (arr[i] < lo) lo = arr[i]; if (arr[i] > hi) hi = arr[i]; } }
       scan(def.bands[0]); scan(def.bands[4]); scan(def.meanPath);
-      def.paths.forEach(scan);
       scan([def.evPerGame * xs[xs.length - 1]]);
+      /* une trajectoire à très gros jackpot écraserait tout le reste : elle sort du cadre (clip) au lieu d'étirer l'axe */
+      var room = (hi - lo) * 0.6;
+      var maxHi = hi + room, minLo = lo - room;
+      def.paths.forEach(scan);
+      hi = Math.min(hi, maxHi);
+      lo = Math.max(lo, minLo);
       var padY = (hi - lo) * 0.05 || 1;
       var f = frame(ctx, c.w, c.h, [0, xs[xs.length - 1]], [lo - padY, hi + padY], fmtGames, def.fmtY);
 
@@ -262,7 +269,7 @@ var SpinCharts = (function () {
     chart.draw = function (hoverBin) {
       var c = prepareCanvas(chart);
       var ctx = c.ctx;
-      var f = frame(ctx, c.w, c.h, [lo, hi], [0, maxC / n * 1.08], def.fmt, function (v) { return (v * 100).toFixed(v < 0.1 ? 1 : 0) + ' %'; });
+      var f = frame(ctx, c.w, c.h, [lo, hi], [0, maxC / n * 1.08], def.fmt, function (v) { return (v * 100).toFixed(v > 0 && v < 0.1 ? 1 : 0).replace('.', ',') + ' %'; });
       var bw = f.pw / nb;
       for (var k = 0; k < nb; k++) {
         var x0 = f.pad.l + k * bw + 1;
@@ -298,7 +305,7 @@ var SpinCharts = (function () {
       chart.draw(k);
       var a = lo + k * width, z = a + width;
       var label = (k === 0 ? '≤ ' + def.fmt(z) : k === nb - 1 ? '≥ ' + def.fmt(a) : def.fmt(a) + ' → ' + def.fmt(z));
-      showTip(chart, mx, my, '<b>' + label + '</b><div>' + (counts[k] / n * 100).toFixed(2) + ' % des simulations</div>');
+      showTip(chart, mx, my, '<b>' + label + '</b><div>' + (counts[k] / n * 100).toFixed(2).replace('.', ',') + ' % des simulations</div>');
     };
     chart.draw(null);
   }

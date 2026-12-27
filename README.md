@@ -30,8 +30,8 @@ Ces grilles ont été recopiées des pages officielles (date du relevé : `CHECK
 | Onglet | Contenu |
 |---|---|
 | **Grille** | Éditeur de multiplicateurs (multiplicateur ou prix fixe en €, fréquence, répartition 1er/2e/3e). Calcul du **rake caché** réel = 1 − E[m]/3. Presets personnels, import/export JSON, import CSV. |
-| **Analyse EV** | Calcul exact, sans simulation : EV et ROI avec et sans rakeback, EV horaire, ROI hors jackpots, poids des jackpots, probabilité d'en toucher un, cEV de break-even, contribution de chaque multiplicateur. |
-| **Simulation** | Monte Carlo : bandes de percentiles des trajectoires, distribution du résultat final, pire downswing, breakeven stretch, risque de ruine selon la bankroll, bankroll nécessaire pour 10 %, 5 % ou 1 % de ruine. |
+| **Mon EV** | Conclusion en une phrase (gagnant ou perdant, cEV nécessaire) et lexique. Calcul exact, sans simulation : EV et ROI avec et sans rakeback, EV horaire, ROI hors jackpots, poids des jackpots, probabilité d'en toucher un, cEV de break-even, contribution de chaque multiplicateur. |
+| **Variance & bankroll** | Risque de tout perdre et bankroll conseillée en clair. Monte Carlo : bandes de percentiles des trajectoires, distribution du résultat final, pire downswing, breakeven stretch, risque de ruine selon la bankroll, bankroll nécessaire pour 10 %, 5 % ou 1 % de ruine. |
 | **Comparatif** | Scénarios enregistrés côte à côte (rooms, buy-ins, cEV…), export CSV. |
 | **Analyse de chance** | Tes résultats réels comparés à l'EV, avec l'écart séparé en chance sur les multiplicateurs et chance sur les places. Probabilité binomiale de chaque écart. |
 | **Méthode** | Formules et hypothèses. |
@@ -63,7 +63,7 @@ multiplicateur;fréquence;%1er;%2e;%3e;prix_fixe_€
 1000;100;80;12;8
 ```
 
-Séparateurs acceptés : `;`, tabulation ou `,`. Les colonnes après la fréquence sont optionnelles (par défaut 100 / 0 / 0, sans prix fixe). Les lignes d'en-tête sont ignorées.
+Séparateurs acceptés : `;`, tabulation ou `,`. Les colonnes après la fréquence sont optionnelles (par défaut 100 / 0 / 0, sans prix fixe). La ligne d'en-tête est ignorée. Les fréquences peuvent être en % (« 38,128 % »), mais alors toutes. Les lignes illisibles sont signalées avant de remplacer la grille.
 
 ## Tests
 
@@ -84,4 +84,4 @@ js/app.js          interface, liaisons formulaire ↔ état, persistance localSt
 tests/             tests Node du moteur
 ```
 
-Les réglages sont sauvegardés dans le navigateur (localStorage). Utilise **Exporter config** pour en garder une copie.
+Les réglages sont sauvegardés dans le navigateur (localStorage). Utilise **Exporter config** (mode Expert) pour en garder une copie. Si l'outil est ouvert dans plusieurs onglets, ils restent synchronisés.
